@@ -10,7 +10,6 @@ import sys
 import traceback
 
 from .color import ENCODING, STREAM, SUPPORTS_COLOR, to_byte, to_unicode
-from .context import PY3
 from .repl import get_repl
 
 
@@ -94,11 +93,19 @@ class ExceptionFormatter(object):
             if nodecls == ast.Name and node.id in self.AST_ELEMENTS['builtins']:
                 displayed_nodes.append((node, node.id, 'builtin'))
 
-            if nodecls == ast.Str:
-                displayed_nodes.append((node, "'{}'".format(node.s), 'literal'))
-
-            if nodecls == ast.Num:
-                displayed_nodes.append((node, str(node.n), 'literal'))
+            if hasattr(ast, "Constant"):
+                if nodecls == ast.Constant:
+                    # New-style since, used since python 3.8
+                    if isinstance(node.value, str):
+                        displayed_nodes.append((node, "'{}'".format(node.value), 'literal'))
+                    else:
+                        displayed_nodes.append((node, str(node.value), 'literal'))
+            else:
+                # Old-style AST - removed in python 3.14
+                if hasattr(ast, "Str") and nodecls == ast.Str:
+                    displayed_nodes.append((node, "'{}'".format(node.s), 'literal'))
+                if hasattr(ast, "Num") and nodecls == ast.Num:
+                    displayed_nodes.append((node, str(node.n), 'literal'))
 
         displayed_nodes.sort(key=lambda elem: elem[0].col_offset)
 
@@ -245,11 +252,6 @@ class ExceptionFormatter(object):
                 line += (' ' * (pc - index)) + self._pipe_char
                 index = pc + 1
 
-            if not PY3 and isinstance(val, str):
-                # In Python2 the Non-ASCII value will be the escaped string,
-                # use string-escape to decode the string to show the text in human way.
-                val = to_unicode(val.decode("string-escape"))
-
             line += u'{}{} {}'.format((' ' * (col - index)), self._cap_char, val)
             lines.append(self._theme['inspect'](line) if self._colored else line)
         formatted = u'\n    '.join([to_unicode(x) for x in lines])
@@ -282,7 +284,12 @@ class ExceptionFormatter(object):
 
             tb = tb.tb_next
 
-        lines = traceback.format_list(frames)
+        # Format frames manually instead of using traceback.format_list()
+        # Python 3.13+ changed format_list() to only show the first line of multiline text
+        lines = []
+        for filename, lineno, name, text in frames:
+            lines.append('  File "{}", line {}, in {}\n'.format(filename, lineno, name))
+            lines.append('    {}\n'.format(text))
 
         return ''.join(lines), final_source
 
@@ -297,7 +304,7 @@ class ExceptionFormatter(object):
 
         seen.add(id(exc_value))
 
-        if exc_value and PY3:
+        if exc_value:
             if exc_value.__cause__ is not None and id(exc_value.__cause__) not in seen:
                 for text in self._format_exception(exc_value.__cause__,exc_value.__cause__.__traceback__, seen=seen):
                     yield text
